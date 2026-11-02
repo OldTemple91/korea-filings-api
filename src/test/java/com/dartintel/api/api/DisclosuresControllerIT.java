@@ -655,6 +655,37 @@ class DisclosuresControllerIT {
                 .andExpect(status().isServiceUnavailable());
     }
 
+    /**
+     * Round-25: a by-ticker call where one filing cannot be summarised
+     * (Gemini failing — e.g. prepaid credits depleted on 2026-11-01)
+     * must not be charged. The signed amount covers every slot and
+     * cannot be settled partially, so the whole call is a 503 and
+     * settlement never runs.
+     */
+    @Test
+    void byTickerWithFailedSummaryReturns503AndDoesNotSettle() throws Exception {
+        disclosureRepository.save(new Disclosure(
+                "20260601000888", "00999998", "테스트실패기업", null,
+                "최대주주등소유주식변동신고서", "테스트실패기업",
+                LocalDate.of(2026, 6, 1), "유", "099998"));
+        summaryRepository.save(new DisclosureSummary(
+                "20260601000888", null, 3, "MAJOR_SHAREHOLDER_FILING",
+                List.of(), List.of("099998"), List.of("traders"),
+                DisclosureSummary.RULE_BASED_MODEL_ID, 0, 0,
+                new BigDecimal("0.00000000"), DisclosureSummary.RULE_BASED_PROMPT_VERSION));
+        stubVerifyAndSettleOk();
+        wireMock.stubFor(post(urlMatching(".*generateContent.*"))
+                .willReturn(aResponse().withStatus(402)));
+
+        String byTickerUrl = "http://localhost/v1/disclosures/by-ticker?ticker=099998&limit=1";
+        mockMvc.perform(get("/v1/disclosures/by-ticker?ticker=099998&limit=1")
+                        .header("PAYMENT-SIGNATURE",
+                                validPaymentPayloadBase64("sig-bt-fail", byTickerUrl, "5000")))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().doesNotExist("PAYMENT-RESPONSE"));
+        wireMock.verify(0, postRequestedFor(urlPathEqualTo("/settle")));
+    }
+
     @Test
     void byTickerWithFewerFilingsThanLimitReportsChargedForVsDelivered() throws Exception {
         wireMock.stubFor(post(urlPathEqualTo("/verify"))

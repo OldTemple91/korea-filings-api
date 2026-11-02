@@ -238,7 +238,9 @@ public class DisclosuresController {
                     the company has fewer recent filings than requested the
                     response is shorter and the agent has overpaid for the
                     missing slots — pre-filter with {@code /v1/disclosures/recent}
-                    if budget is tight.
+                    if budget is tight. If any of those filings cannot be
+                    summarised right now the call returns 503 and is not
+                    charged; retry later.
 
                     Workflow: call free `/v1/companies?q=<name>` to resolve a
                     Korean company name to its six-digit KRX ticker, then pass
@@ -258,7 +260,11 @@ public class DisclosuresController {
             @ApiResponse(
                     responseCode = "402",
                     description = "Payment required — body carries the x402 `accepts` block with the limit-scaled amount.",
-                    content = @Content(mediaType = "application/json"))
+                    content = @Content(mediaType = "application/json")),
+            @ApiResponse(
+                    responseCode = "503",
+                    description = "A filing could not be summarised right now — not charged; retry later.",
+                    content = @Content)
     })
     public ResponseEntity<ByTickerResponse> getByTicker(
             @Parameter(description = "Six-digit KRX ticker, e.g. `005930` for Samsung Electronics. " +
@@ -328,10 +334,17 @@ public class DisclosuresController {
         int degraded = recent.size() - summaries.size();
         if (degraded > 0) {
             paidSummaryQualityMonitor.recordDegraded("by-ticker", degraded);
+            // Round-25: the signed EIP-3009 amount covers every slot and
+            // cannot be settled partially, so a filing we failed to
+            // summarise makes the whole call uncharged — 503 keeps
+            // settlement off, same contract as /summary. Summaries that
+            // did generate are cached, so the retry is fast and complete.
+            return ResponseEntity
+                    .status(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
+                    .build();
         }
         // chargedFor / delivered diverge when a ticker has fewer recent
-        // filings than `limit`, or when one of those filings does not
-        // yet have an AI summary in cache. `count` is the legacy alias
+        // filings than `limit`. `count` is the legacy alias
         // of `delivered` retained for v0.2.x SDK shape compatibility.
         return ResponseEntity.ok(new ByTickerResponse(
                 ticker,
