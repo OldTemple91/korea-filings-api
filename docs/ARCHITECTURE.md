@@ -356,6 +356,13 @@ declares the dynamic amount in `accepts[0].amount` so the agent
 sees the exact charge before signing. The signed authorisation
 covers the whole batch in one on-chain transferWithAuthorization.
 
+Because that signed amount cannot be settled partially, a batch is
+all-or-nothing: if any filing in it cannot be given an LLM summary
+(generation failed), the call returns 503 and settlement does not
+run. Summaries that did generate stay cached, so a retry is fast.
+A ticker with fewer filings than `limit` is still a 200 charged for
+`limit` (`chargedFor` vs `delivered`), as documented on the endpoint.
+
 ## Request Lifecycle — Ingestion (metadata only)
 
 Round-11 (2026-05-06) split ingestion from summarisation. The poller

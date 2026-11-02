@@ -1,4 +1,4 @@
-# STATUS — where we left off (2026-10-26, post-round-24)
+# STATUS — where we left off (2026-11-02, post-round-25)
 
 Read this first when picking up on a different machine. Summarises what is
 live, what's next, and the minimum setup to keep moving.
@@ -18,6 +18,14 @@ live, what's next, and the minimum setup to keep moving.
 - **Weeks 1–5 complete.** Ingestion, summarisation, x402 paywall, public
   deployment, landing page, Python SDK, MCP server, OpenAPI docs — all
   live in production at `api.koreafilings.com`.
+- **Round-25 — by-ticker is all-or-nothing on generation failure
+  (2026-11-02).** The Gemini project's prepaid credits ran out, and a
+  cold by-ticker slot came back without a summary while the batch
+  was still settled in full. The signed amount cannot be settled
+  partially, so any unsummarised filing in a batch now makes the
+  call a 503 with no settlement, matching `/summary`. Credits were
+  topped up the same day; RUNBOOK scenario 6 covers the
+  depleted-credits signature.
 - **Round-24 — bare-URL signatures and local amount binding
   (2026-10-26).** Round-23's example inputs worked: the first
   external settlements arrived from paid test-purchase services, and

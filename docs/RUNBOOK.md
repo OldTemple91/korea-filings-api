@@ -177,6 +177,17 @@ docker exec dartintel-postgres psql -U dartintel -d dartintel -c \
 
 Round-11 lazy pivot: there is no longer a queue depth metric to watch — paid calls drive the LLM rate directly. If sustained, bump quota in Google AI Studio. Settlement-on-2xx leaves callers uncharged on a 503, so a quota outage does not silently take revenue.
 
+**Variant — prepaid credits depleted.** `SummaryService` logs `summarize: rcpt_no=… failed … 402 Payment Required from POST …generateContent`. This is a billing state, not a rate limit (that would be 429), and it does not clear by itself. Confirm with a one-off call from inside the app container (prints the error body, not the key):
+
+```bash
+docker exec dartintel-app sh -c 'curl -s -X POST -H "Content-Type: application/json" \
+  -H "x-goog-api-key: $GEMINI_API_KEY" \
+  -d "{\"contents\":[{\"parts\":[{\"text\":\"ping\"}]}],\"generationConfig\":{\"maxOutputTokens\":5}}" \
+  https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent'
+```
+
+`RESOURCE_EXHAUSTED` + "prepayment credits are depleted" → top up the project in AI Studio → Billing. No restart or key change is needed. Cached summaries keep serving throughout; cold `/summary` and any `/by-ticker` batch containing an unsummarised filing return 503 uncharged (round-25).
+
 ---
 
 ### 7. Flyway bad migration / container won't boot
