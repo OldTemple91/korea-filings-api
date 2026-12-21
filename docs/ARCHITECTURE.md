@@ -86,6 +86,7 @@ com.dartintel.api
 │   ├── DartProperties.java          — @ConfigurationProperties for DART
 │   ├── DartListResponse.java        — DTO for /list.json
 │   ├── DartPollingScheduler.java    — @Scheduled(fixedDelay = 30s)
+│   ├── DartReconciliationScheduler.java — re-reads recent days, fills gaps
 │   ├── Disclosure.java              — entity (with ticker col, V6)
 │   └── DisclosureRepository.java    — JPA
 │
@@ -380,6 +381,13 @@ call (see "Lazy summarisation" below).
    - `body` column starts NULL. The body fetch is deferred to
      the first paid call.
 4. Update `dart_last_rcept_dt` to the max `rcept_dt` seen.
+
+The poll reads only the newest 100 filings, so a filing DART publishes
+late can sit below that page and be missed.
+`DartReconciliationScheduler` re-reads every page of the last 4 filing
+days (08:15, 13:15, 19:15 and 23:15 KST) and inserts whatever is
+absent. It uses its own circuit breaker (`dart-reconciliation`) and
+does not touch the watermark.
 
 The legacy `SummaryJobQueue` / `SummaryJobConsumer` /
 `SummaryRetryScheduler` beans remain in code for offline backfill —

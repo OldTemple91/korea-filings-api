@@ -99,6 +99,10 @@ services:
       SPRING_DATA_REDIS_PORT: "6379"
       SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
       DART_API_KEY: ${DART_API_KEY}
+      # Full re-read of recent filing days. Raise the lookback for one run
+      # to backfill an older gap (see RUNBOOK).
+      DART_RECONCILIATION_CRON: ${DART_RECONCILIATION_CRON:-0 15 8,13,19,23 * * *}
+      DART_RECONCILIATION_LOOKBACK_DAYS: ${DART_RECONCILIATION_LOOKBACK_DAYS:-4}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       X402_FACILITATOR_URL: ${X402_FACILITATOR_URL}
       X402_NETWORK: ${X402_NETWORK}

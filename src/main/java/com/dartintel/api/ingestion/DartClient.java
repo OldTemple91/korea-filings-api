@@ -90,6 +90,29 @@ public class DartClient {
     }
 
     /**
+     * One page of the filing list for a single {@code rcept_dt}, used by
+     * {@link DartReconciliationScheduler} to walk a whole day. Runs on its
+     * own circuit breaker so failures there never pause the 30-second poll.
+     */
+    @CircuitBreaker(name = "dart-reconciliation")
+    @Retry(name = "dart-reconciliation")
+    public DartListResponse fetchListPage(LocalDate date, int pageNo) {
+        return webClient.get()
+                .uri(uri -> uri
+                        .path("/list.json")
+                        .queryParam("crtfc_key", apiKey)
+                        .queryParam("bgn_de", date.format(YYYYMMDD))
+                        .queryParam("end_de", date.format(YYYYMMDD))
+                        .queryParam("page_no", pageNo)
+                        .queryParam("page_count", pageCount)
+                        .build())
+                .retrieve()
+                .bodyToMono(DartListResponse.class)
+                .timeout(readTimeout)
+                .block(blockTimeout);
+    }
+
+    /**
      * Download and unzip the DART {@code corpCode.xml} dump.
      *
      * <p>The endpoint returns a ZIP archive containing a single

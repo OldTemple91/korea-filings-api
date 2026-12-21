@@ -63,6 +63,25 @@ class DartClientTest {
     }
 
     @Test
+    void fetchListPageRequestsOneDayAndPage() {
+        wireMock.stubFor(get(urlPathEqualTo("/api/list.json"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json;charset=UTF-8")
+                        .withBody("""
+                                {"status": "000", "message": "정상", "page_no": 3, "total_page": 9, "list": []}
+                                """)));
+
+        DartListResponse response = client.fetchListPage(LocalDate.of(2026, 12, 17), 3);
+
+        assertThat(response.totalPage()).isEqualTo(9);
+        wireMock.verify(getRequestedFor(urlPathEqualTo("/api/list.json"))
+                .withQueryParam("bgn_de", equalTo("20261217"))
+                .withQueryParam("end_de", equalTo("20261217"))
+                .withQueryParam("page_no", equalTo("3"))
+                .withQueryParam("page_count", equalTo("100")));
+    }
+
+    @Test
     void parsesSuccessfulListResponseWithKoreanFields() {
         wireMock.stubFor(get(urlPathEqualTo("/api/list.json"))
                 .willReturn(aResponse()

@@ -1,4 +1,4 @@
-# STATUS — where we left off (2026-11-02, post-round-25)
+# STATUS — where we left off (2026-12-21, post-round-26)
 
 Read this first when picking up on a different machine. Summarises what is
 live, what's next, and the minimum setup to keep moving.
@@ -18,6 +18,12 @@ live, what's next, and the minimum setup to keep moving.
 - **Weeks 1–5 complete.** Ingestion, summarisation, x402 paywall, public
   deployment, landing page, Python SDK, MCP server, OpenAPI docs — all
   live in production at `api.koreafilings.com`.
+- **Round-26 — reconciliation of missed filings (2026-12-21).** The
+  30-second poll reads only the newest 100 filings, so filings DART
+  published late were missed, including a small number from listed
+  companies. A new job re-reads every page of the last 4 filing days
+  four times a day and inserts what is absent. RUNBOOK scenario 13b
+  covers backfilling an older gap.
 - **Round-25 — by-ticker is all-or-nothing on generation failure
   (2026-11-02).** The Gemini project's prepaid credits ran out, and a
   cold by-ticker slot came back without a summary while the batch

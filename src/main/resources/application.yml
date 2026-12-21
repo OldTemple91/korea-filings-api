@@ -107,6 +107,13 @@ dart:
     interval-ms: 30000
     initial-cursor-days-back: 1
     page-count: 100
+  # The poll only reads the newest 100 filings, so a filing DART publishes
+  # late can land below that page and be missed. This job re-reads every page
+  # of the last few days and inserts whatever is absent. Lookback counts
+  # today; raise it temporarily to backfill an older gap.
+  reconciliation:
+    cron: ${DART_RECONCILIATION_CRON:0 15 8,13,19,23 * * *}
+    lookback-days: ${DART_RECONCILIATION_LOOKBACK_DAYS:4}
 
 # v1.1 lazy pivot. The eager pipeline (background consumer + retry
 # scheduler that scans the DB for orphan rcpt_nos and enqueues them)
@@ -201,6 +208,15 @@ resilience4j:
         wait-duration-in-open-state: 30s
         permitted-number-of-calls-in-half-open-state: 2
         automatic-transition-from-open-to-half-open-enabled: true
+      # Full-day /list.json re-reads. Decoupled so a slow page there
+      # cannot open the breaker the 30-second poll depends on.
+      dart-reconciliation:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
       # Separate breaker for /api/document.xml (per-filing ZIP fetch).
       # Decoupled from `dart` so a flaky body endpoint does not halt
       # /list.json polling — ingestion velocity stays unaffected even
@@ -215,6 +231,9 @@ resilience4j:
   retry:
     instances:
       dart:
+        max-attempts: 2
+        wait-duration: 1s
+      dart-reconciliation:
         max-attempts: 2
         wait-duration: 1s
       dart-document:

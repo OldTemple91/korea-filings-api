@@ -339,6 +339,23 @@ DART rate-limits per API key. Recovery:
 
 The block is per-key, not per-IP, so a key swap is sufficient.
 
+### 13b. Filings missing from the database
+
+**Symptom**: DART lists a filing that `disclosure` does not have, or the
+`DART reconciliation finished` log line shows `failedDays` above 0 on
+every run.
+
+Gaps up to 4 days old are filled by the next scheduled run. For an
+older gap, widen the lookback for one run:
+1. In `.env`, set `DART_RECONCILIATION_LOOKBACK_DAYS` to cover the gap
+   and `DART_RECONCILIATION_CRON` to a few minutes ahead (KST).
+2. `docker compose --profile prod up -d --force-recreate app`.
+3. Wait for `DART reconciliation finished: recovered=… failedDays=0`.
+4. Remove both lines and recreate the app again.
+
+Recovered filings get a fresh `created_at`, so old ones briefly appear
+in `/v1/disclosures/recent`.
+
 ### 14. Missing from Coinbase Bazaar / Agentic.Market
 
 **Symptom**: the service does not appear on `agentic.market`, and
