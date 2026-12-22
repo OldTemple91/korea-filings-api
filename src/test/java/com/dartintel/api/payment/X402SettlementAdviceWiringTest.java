@@ -136,6 +136,17 @@ class X402SettlementAdviceWiringTest {
     }
 
     @Test
+    void noDatabaseConnection_isAlsoCountedAndFlagged() {
+        when(paymentLogRepository.save(any(PaymentLog.class)))
+                .thenThrow(new org.springframework.transaction.CannotCreateTransactionException("no connection"));
+
+        advice.persistPaymentLog(verified(), settled());
+
+        verify(reconciliationMonitor).recordReconciliationFailure();
+        verify(paymentNotifier).notifySettlement(any(), any(), any(), eqBoolean(true));
+    }
+
+    @Test
     void unconfirmedSettlement_isRecordedAndFlagged() {
         advice.persistPaymentLog(verified(), new FacilitatorSettleResponse(
                 false, X402SettlementAdvice.SETTLEMENT_PENDING, null, "eip155:8453", "0x254"));

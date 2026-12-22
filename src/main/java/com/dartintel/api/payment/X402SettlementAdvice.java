@@ -17,6 +17,7 @@ import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.http.server.ServletServerHttpRequest;
 import org.springframework.http.server.ServletServerHttpResponse;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
@@ -191,12 +192,13 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
         // Keep the signature locked whatever happens below.
         servletReq.getServletRequest().setAttribute(
                 X402PaywallInterceptor.REQUEST_ATTR_LOCK_RELEASED, Boolean.TRUE);
-        persistPaymentLog(verified, settle);
-        boolean deliver = isFirstUnconfirmed(verified.payer());
-        log.error("x402 settlement unconfirmed: delivered={} reason={} tx={} payer={} endpoint={}", deliver,
+        log.error("x402 settlement unconfirmed: reason={} tx={} payer={} endpoint={}",
                 X402PaywallInterceptor.sanitiseLogValue(settle.errorReason()),
                 X402PaywallInterceptor.sanitiseLogValue(String.valueOf(settle.transaction())),
                 verified.payer(), verified.endpoint());
+        persistPaymentLog(verified, settle);
+        boolean deliver = isFirstUnconfirmed(verified.payer());
+        log.info("x402 unconfirmed settlement: delivered={} payer={}", deliver, verified.payer());
         if (!deliver) {
             return rejectWith402(response, servletReq, servletResp, settle);
         }
@@ -398,7 +400,7 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
                 // unset (which is the production state today).
                 reconciliationMonitor.recordReconciliationFailure();
             }
-        } catch (org.springframework.dao.DataAccessException dbDown) {
+        } catch (DataAccessException | TransactionException dbDown) {
             // Postgres is unreachable / over capacity / mid-failover.
             // The on-chain settlement already happened — funds moved.
             // Log everything an operator needs to reconcile manually
@@ -407,9 +409,9 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
             // alternative is to throw, which would surface as a 500 on
             // a request that already paid — strictly worse since the
             // client also won't get the data they paid for.
-            log.error("payment_log persist FAILED but settlement landed on-chain: "
+            log.error("payment_log persist FAILED: settlementConfirmed={} "
                     + "payer={} amount={} network={} tx={} sigHash={} endpoint={} reason={}",
-                    verified.payer(), amountHuman, verified.requirement().network(),
+                    settle.success(), verified.payer(), amountHuman, verified.requirement().network(),
                     settle.transaction(), shortHash(verified.signatureHash()),
                     verified.endpoint(),
                     X402PaywallInterceptor.sanitiseLogValue(dbDown.getMessage()));

@@ -291,7 +291,7 @@ Manual refund: send USDC from the merchant wallet directly via Coinbase Wallet /
 
 **What it means**: a settlement landed (the facilitator confirmed and the response body flushed to the client with a `PAYMENT-RESPONSE` header) but the corresponding `payment_log` row was rejected by the database. The exact failure mode that round-9 found buried: column-too-small (SQLState 22001), NOT NULL violation (23502), CHECK violation (23514), FK violation (23503), or a transient DB outage. **Funds moved on-chain — they cannot be undone — but the merchant ledger does not have a record.** SLO target: 0 rows.
 
-**Unconfirmed settlements** also land here (`x402 settlement unconfirmed: delivered=…`). The row exists but the transfer is not proven. Look up the payer on BaseScan around `settled_at`: if the transfer is there, set `facilitator_tx_id` to its hash; if not, delete the row. With `delivered=false` and a completed transfer, refund the payer.
+**Unconfirmed settlements** also land here (`x402 settlement unconfirmed`, then `delivered=…`). The row exists but the transfer is not proven. Look up the payer on BaseScan around `settled_at`: if the transfer is there, set `facilitator_tx_id` to its hash; if not, delete the row. With `delivered=false` and a completed transfer, refund the payer.
 
 **Triage:**
 
