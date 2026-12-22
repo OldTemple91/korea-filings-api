@@ -146,6 +146,26 @@ class X402SettlementAdviceWiringTest {
     }
 
     @Test
+    void unconfirmedSettlementWithRedisDown_isRecordedNotDeliveredAndStaysLocked() {
+        when(facilitatorClient.settle(any())).thenThrow(new IllegalStateException("lost answer"));
+        when(paymentStore.registerUnconfirmed(any()))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("redis down"));
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        request.setAttribute(X402PaywallInterceptor.REQUEST_ATTR_VERIFIED, verified());
+        var response = new org.springframework.mock.web.MockHttpServletResponse();
+
+        Object body = advice.beforeBodyWrite("paid data", null, null, null,
+                new org.springframework.http.server.ServletServerHttpRequest(request),
+                new org.springframework.http.server.ServletServerHttpResponse(response));
+
+        assertThat(body).isNotEqualTo("paid data");
+        assertThat(response.getStatus()).isEqualTo(402);
+        assertThat(request.getAttribute(X402PaywallInterceptor.REQUEST_ATTR_LOCK_RELEASED)).isEqualTo(true);
+        verify(paymentLogRepository).save(any(PaymentLog.class));
+        verify(paymentStore, never()).release(any());
+    }
+
+    @Test
     void onlyFailuresBeforeTheFacilitatorActsCountAsNotSettled() {
         assertThat(X402SettlementAdvice.isDefinitelyNotSettled(
                 new RuntimeException(new java.net.ConnectException("refused")))).isTrue();

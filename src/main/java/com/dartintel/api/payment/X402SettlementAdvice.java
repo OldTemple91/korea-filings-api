@@ -8,6 +8,7 @@ import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.MethodParameter;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -187,18 +188,30 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
     private Object deliverUnconfirmed(Object body, ServerHttpResponse response,
                                       ServletServerHttpRequest servletReq, ServletServerHttpResponse servletResp,
                                       VerifiedPayment verified, FacilitatorSettleResponse settle) {
-        boolean deliver = paymentStore.registerUnconfirmed(verified.payer());
+        // Keep the signature locked whatever happens below.
+        servletReq.getServletRequest().setAttribute(
+                X402PaywallInterceptor.REQUEST_ATTR_LOCK_RELEASED, Boolean.TRUE);
+        persistPaymentLog(verified, settle);
+        boolean deliver = isFirstUnconfirmed(verified.payer());
         log.error("x402 settlement unconfirmed: delivered={} reason={} tx={} payer={} endpoint={}", deliver,
                 X402PaywallInterceptor.sanitiseLogValue(settle.errorReason()),
                 X402PaywallInterceptor.sanitiseLogValue(String.valueOf(settle.transaction())),
                 verified.payer(), verified.endpoint());
-        persistPaymentLog(verified, settle);
         if (!deliver) {
             return rejectWith402(response, servletReq, servletResp, settle);
         }
         attachSettlementHeader(response, settle);
         markPerPayer(response);
         return body;
+    }
+
+    private boolean isFirstUnconfirmed(String payer) {
+        try {
+            return paymentStore.registerUnconfirmed(payer);
+        } catch (DataAccessException e) {
+            log.error("Unconfirmed-settlement limit unavailable, not delivering: {}", e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /** True only when the settle request cannot have reached the chain. */
