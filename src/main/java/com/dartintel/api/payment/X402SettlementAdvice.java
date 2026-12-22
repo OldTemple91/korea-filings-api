@@ -129,7 +129,7 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
                     verified.requirement()));
         } catch (Exception e) {
             if (!isDefinitelyNotSettled(e)) {
-                return deliverUnconfirmed(body, response, verified, new FacilitatorSettleResponse(
+                return deliverUnconfirmed(body, response, servletReq, servletResp, verified, new FacilitatorSettleResponse(
                         false, SETTLEMENT_PENDING, null,
                         verified.requirement().network(), verified.payer()));
             }
@@ -147,12 +147,12 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
         }
 
         if (settle == null) {
-            return deliverUnconfirmed(body, response, verified, new FacilitatorSettleResponse(
+            return deliverUnconfirmed(body, response, servletReq, servletResp, verified, new FacilitatorSettleResponse(
                     false, SETTLEMENT_PENDING, null,
                     verified.requirement().network(), verified.payer()));
         }
         if (!settle.success() && UNCONFIRMED_REASONS.contains(String.valueOf(settle.errorReason()))) {
-            return deliverUnconfirmed(body, response, verified, settle);
+            return deliverUnconfirmed(body, response, servletReq, servletResp, verified, settle);
         }
 
         if (!settle.success()) {
@@ -181,17 +181,22 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
      * The transfer may have gone through but was not confirmed. Asking for
      * a new payment could charge the caller twice, so deliver what they
      * signed for, keep the signature locked, and record the payment for
-     * manual reconciliation (RUNBOOK scenario 12). The merchant's risk is
-     * the price of one call.
+     * manual reconciliation (RUNBOOK scenario 12). Only the first one per
+     * payer and day is delivered, so this cannot be used for free data.
      */
-    private Object deliverUnconfirmed(Object body, ServerHttpResponse response, VerifiedPayment verified,
-                                      FacilitatorSettleResponse settle) {
-        log.error("x402 settlement unconfirmed, delivering anyway: reason={} tx={} payer={} endpoint={}",
+    private Object deliverUnconfirmed(Object body, ServerHttpResponse response,
+                                      ServletServerHttpRequest servletReq, ServletServerHttpResponse servletResp,
+                                      VerifiedPayment verified, FacilitatorSettleResponse settle) {
+        boolean deliver = paymentStore.registerUnconfirmed(verified.payer());
+        log.error("x402 settlement unconfirmed: delivered={} reason={} tx={} payer={} endpoint={}", deliver,
                 X402PaywallInterceptor.sanitiseLogValue(settle.errorReason()),
                 X402PaywallInterceptor.sanitiseLogValue(String.valueOf(settle.transaction())),
                 verified.payer(), verified.endpoint());
-        attachSettlementHeader(response, settle);
         persistPaymentLog(verified, settle);
+        if (!deliver) {
+            return rejectWith402(response, servletReq, servletResp, settle);
+        }
+        attachSettlementHeader(response, settle);
         markPerPayer(response);
         return body;
     }
@@ -246,11 +251,14 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
                               FacilitatorSettleResponse failure,
                               VerifiedPayment verified) {
         paymentStore.release(verified.signatureHash());
+        return rejectWith402(response, servletReq, servletResp, failure);
+    }
+
+    private Object rejectWith402(ServerHttpResponse response, ServletServerHttpRequest servletReq,
+                                 ServletServerHttpResponse servletResp, FacilitatorSettleResponse failure) {
         // Mark the request so X402PaywallInterceptor.afterCompletion
-        // knows the lock has already been released — keeps the
-        // release responsibility unambiguous (otherwise both the
-        // advice and the interceptor would re-release on every
-        // settlement failure, which is idempotent but obscures intent).
+        // leaves the lock alone: it is either already released, or kept
+        // on purpose because the settlement outcome is unknown.
         servletReq.getServletRequest().setAttribute(
                 X402PaywallInterceptor.REQUEST_ATTR_LOCK_RELEASED, Boolean.TRUE);
         attachSettlementHeader(response, failure);

@@ -5,6 +5,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.Locale;
 
 /**
  * Replay guard for x402 payment signatures. Each verified payment
@@ -21,6 +22,9 @@ public class PaymentStore {
 
     static final String KEY_PREFIX = "payment_sig:";
 
+    static final String UNCONFIRMED_KEY_PREFIX = "payment_unconfirmed:";
+    static final Duration UNCONFIRMED_WINDOW = Duration.ofDays(1);
+
     private final StringRedisTemplate redisTemplate;
     private final X402Properties props;
 
@@ -31,6 +35,16 @@ public class PaymentStore {
                 "1",
                 Duration.ofSeconds(props.replay().ttlSeconds())
         );
+        return Boolean.TRUE.equals(set);
+    }
+
+    /**
+     * Returns true for a payer's first unconfirmed settlement in the
+     * window. Bounds what a payer can receive without a proven transfer.
+     */
+    public boolean registerUnconfirmed(String payer) {
+        Boolean set = redisTemplate.opsForValue().setIfAbsent(
+                UNCONFIRMED_KEY_PREFIX + String.valueOf(payer).toLowerCase(Locale.ROOT), "1", UNCONFIRMED_WINDOW);
         return Boolean.TRUE.equals(set);
     }
 

@@ -23,9 +23,9 @@ class OperatorAlerterTest {
 
     @Test
     void usesTheFieldEachServiceReads() throws Exception {
-        assertThat(new OperatorAlerter("https://discord.com/api/webhooks/1/x", new ObjectMapper()).payload("a\"b"))
-                .isEqualTo("{\"content\":\"a\\\"b\"}");
-        assertThat(new OperatorAlerter("https://hooks.slack.com/services/x", new ObjectMapper()).payload("a"))
-                .isEqualTo("{\"text\":\"a\"}");
+        assertThat(new OperatorAlerter("https://discord.com/api/webhooks/1/x", new ObjectMapper()).payload("@everyone"))
+                .contains("\"content\":\"@everyone\"").contains("\"allowed_mentions\":{\"parse\":[]}");
+        assertThat(new OperatorAlerter("https://hooks.slack.com/services/x", new ObjectMapper()).payload("<!channel>"))
+                .isEqualTo("{\"text\":\"&lt;!channel&gt;\"}");
     }
 }

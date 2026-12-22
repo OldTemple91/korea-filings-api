@@ -865,7 +865,9 @@ public class X402PaywallInterceptor implements HandlerInterceptor {
                 && payload.payload().authorization() != null
                 && payload.payload().authorization().nonce() != null
                 && !payload.payload().authorization().nonce().isBlank()) {
-            return "nonce:" + payload.payload().authorization().nonce();
+            // Hex spelled differently is the same nonce on chain.
+            String hex = payload.payload().authorization().nonce().strip().toLowerCase(java.util.Locale.ROOT);
+            return "nonce:0x" + (hex.startsWith("0x") ? hex.substring(2) : hex);
         }
         return "raw:" + sha256Hex(rawHeader);
     }

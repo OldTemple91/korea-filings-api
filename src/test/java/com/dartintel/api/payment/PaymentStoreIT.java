@@ -68,6 +68,13 @@ class PaymentStoreIT {
     }
 
     @Test
+    void onlyTheFirstUnconfirmedSettlementPerPayerIsAccepted() {
+        assertThat(store.registerUnconfirmed("0xABC")).isTrue();
+        assertThat(store.registerUnconfirmed("0xabc")).isFalse();
+        assertThat(store.registerUnconfirmed("0xdef")).isTrue();
+    }
+
+    @Test
     void distinctHashesAreIndependent() {
         String hash1 = "c".repeat(64);
         String hash2 = "d".repeat(64);

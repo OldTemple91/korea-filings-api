@@ -122,6 +122,9 @@ class DisclosuresControllerIT {
     @Autowired
     ObjectMapper objectMapper;
 
+    @Autowired
+    org.springframework.data.redis.core.StringRedisTemplate redisTemplate;
+
     @BeforeEach
     void seed() {
         paymentLogRepository.deleteAll();
@@ -802,6 +805,7 @@ class DisclosuresControllerIT {
     private void assertUnconfirmedSettlementIsDelivered(
             String nonce, com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder settle) throws Exception {
         stubVerifyAndSettleOk();
+        redisTemplate.delete(redisTemplate.keys("payment_unconfirmed:*"));
         wireMock.stubFor(post(urlPathEqualTo("/settle")).willReturn(settle));
         String header = validPaymentPayloadBase64(nonce);
 
@@ -815,6 +819,11 @@ class DisclosuresControllerIT {
         // The signature stays locked, so it cannot buy a second response.
         mockMvc.perform(get("/v1/disclosures/summary?rcptNo=20260423000001").header("PAYMENT-SIGNATURE", header))
                 .andExpect(status().isPaymentRequired());
+        // Nor can a new signature from the same payer while the first is unproven.
+        mockMvc.perform(get("/v1/disclosures/summary?rcptNo=20260423000001")
+                        .header("PAYMENT-SIGNATURE", validPaymentPayloadBase64(nonce + "-2")))
+                .andExpect(status().isPaymentRequired())
+                .andExpect(jsonPath("$.summaryEn").doesNotExist());
     }
 
     @Test

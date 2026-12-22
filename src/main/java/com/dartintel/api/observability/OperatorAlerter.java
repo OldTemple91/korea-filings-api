@@ -13,6 +13,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -91,9 +92,13 @@ public class OperatorAlerter {
         }
     }
 
-    /** Discord reads {@code content}; Slack reads {@code text}. */
+    /** Discord reads {@code content}; Slack reads {@code text}. Text can hold caller input, so mentions are off. */
     String payload(String text) throws JsonProcessingException {
-        String field = webhookUrl.contains("discord") && !webhookUrl.endsWith("/slack") ? "content" : "text";
-        return objectMapper.writeValueAsString(Map.of(field, text));
+        if (webhookUrl.contains("discord") && !webhookUrl.endsWith("/slack")) {
+            return objectMapper.writeValueAsString(
+                    Map.of("content", text, "allowed_mentions", Map.of("parse", List.of())));
+        }
+        String escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        return objectMapper.writeValueAsString(Map.of("text", escaped));
     }
 }

@@ -458,7 +458,8 @@ the freshly-populated cache by the time they re-query.
   summary would otherwise be served forever.
 - **Settlement outcome unknown** — a lost `/settle` answer or
   `settlement_pending` may still have moved funds. The response is
-  delivered, the signature stays locked, and the `payment_log` row is
+  delivered (first one per payer and day; later ones are a 402), the
+  signature stays locked, and the `payment_log` row is
   flagged for reconciliation. `/settle` is never retried.
 - **Gemini API down or rate-limited** — Resilience4j
   CircuitBreaker + RateLimiter (10 RPM, conservative below the
