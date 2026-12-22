@@ -1,4 +1,4 @@
-# STATUS — where we left off (2026-12-21, post-round-26)
+# STATUS — where we left off (2026-12-22, post-round-27)
 
 Read this first when picking up on a different machine. Summarises what is
 live, what's next, and the minimum setup to keep moving.
@@ -18,6 +18,16 @@ live, what's next, and the minimum setup to keep moving.
 - **Weeks 1–5 complete.** Ingestion, summarisation, x402 paywall, public
   deployment, landing page, Python SDK, MCP server, OpenAPI docs — all
   live in production at `api.koreafilings.com`.
+- **Round-27 — paid-response quality (2026-12-22).** Summaries made
+  from the title alone, before body fetching existed, are cleared and
+  regenerated from the body on their next paid call. A transient body
+  failure is now an uncharged 503 instead of a permanently cached
+  title-only summary. A ticker with no filings is an uncharged 404.
+  An unknown settlement outcome is delivered and flagged rather than
+  billed again. Pre-listing filings get their ticker, and the market
+  label comes from DART instead of the ticker number. Stalled
+  ingestion and failed summaries raise an operator alert (RUNBOOK
+  scenario 13c). The README and landing examples are real responses.
 - **Round-26 — reconciliation of missed filings (2026-12-21).** The
   30-second poll reads only the newest 100 filings, so filings DART
   published late were missed, including a small number from listed

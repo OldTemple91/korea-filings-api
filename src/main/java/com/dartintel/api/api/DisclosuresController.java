@@ -262,6 +262,10 @@ public class DisclosuresController {
                     description = "Payment required — body carries the x402 `accepts` block with the limit-scaled amount.",
                     content = @Content(mediaType = "application/json")),
             @ApiResponse(
+                    responseCode = "404",
+                    description = "No filings on record for this ticker — not charged.",
+                    content = @Content(mediaType = "application/json")),
+            @ApiResponse(
                     responseCode = "503",
                     description = "A filing could not be summarised right now — not charged; retry later.",
                     content = @Content)
@@ -280,6 +284,9 @@ public class DisclosuresController {
     ) {
         List<Disclosure> recent = disclosureRepository
                 .findByTickerRecent(ticker, PageRequest.of(0, limit));
+        if (recent.isEmpty()) {
+            throw new NoFilingsException(ticker);
+        }
         // Single bulk lookup for the warm-cache path — keeps latency
         // O(1) DB round-trips when every summary is already cached.
         List<String> rcptNos = recent.stream().map(Disclosure::getRcptNo).toList();

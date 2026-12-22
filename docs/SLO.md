@@ -21,7 +21,7 @@ These targets are intentionally narrower than industry-leading paid APIs because
 
 **300 ms cached p95** is the right number for a single-region (Europe) deployment serving global agents. The PRD originally targeted 200 ms; adding two facilitator round-trips per paid call (verify + settle) at ~50 ms each pushes the floor up. Once the settlement path is asynchronised (capacity audit P0), tightening to 200 ms is realistic.
 
-**12 s cold summary** covers the round-11 lazy-generation path: DART `/document.xml` body fetch (~2-5 s) + jsoup parse (~50 ms) + Gemini call (~5-7 s) + write-back. The body fetch can fall through to title-only on a 404 / open `dart-document` breaker — that path is faster (~6 s) but lower quality. The cache hit ratio is the real lever — every paid call after the first for the same `rcptNo` hits the cache and lands well under the 300 ms p95.
+**12 s cold summary** covers the round-11 lazy-generation path: DART `/document.xml` body fetch (~2-5 s) + jsoup parse (~50 ms) + Gemini call (~5-7 s) + write-back. If the body cannot be fetched the call is an uncharged 503. The cache hit ratio is the real lever — every paid call after the first for the same `rcptNo` hits the cache and lands well under the 300 ms p95.
 
 **0 rows reconciliation gap** is the strictest target. Every settled payment must produce a `payment_log` row with a non-null `facilitator_tx_id`. The round-9 audit found a buried regression of exactly this class (column-too-small swallowed as if it were an idempotent duplicate); the round-10 fix layered five defences against recurrence: V11 + V12 column widening, SQLState-based handler differentiation, the `PaymentLogReconciliationMonitor` Prometheus gauge above (per-minute scan with 5 min grace for in-flight rows), the `_failures_total` counter incremented from the integrity-violation / DB-down branches, and a wiring test that exercises all five persistence outcomes. RUNBOOK incident scenario 12 documents the manual backfill procedure when the alert fires. Detection now survives a mis-configured `X402_NOTIFY_WEBHOOK_URL` — Grafana can alert on either Prometheus signal independently of the webhook path.
 
@@ -43,5 +43,5 @@ There is no SLO penalty paid out to customers — there are no commercial custom
 ## How the operator monitors this
 
 - `/actuator/prometheus` is exposed (round-6 audit). Point a Grafana Cloud free-tier scrape at it; alert on each metric crossing its threshold.
-- `PaymentNotifier` Slack/Discord webhook fires per settled payment — set `X402_NOTIFY_WEBHOOK_URL` in `.env` to enable.
+- `PaymentNotifier` Slack/Discord webhook fires per settled payment, and `OperatorAlerter` uses the same webhook for stalled ingestion and failed summaries — set `X402_NOTIFY_WEBHOOK_URL` in `.env` to enable.
 - Daily / weekly checklist in [RUNBOOK.md](RUNBOOK.md#daily--weekly-checks).

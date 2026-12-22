@@ -228,6 +228,34 @@ class DartClientTest {
     }
 
     @Test
+    void fetchDocumentWithNoDocumentStatusIsAbsent() {
+        stubDocumentStatus("014");
+
+        assertThatThrownBy(() -> client.fetchDocument("20260423000999"))
+                .isInstanceOfSatisfying(DartDocumentAbsentException.class,
+                        e -> assertThat(e.mayAppearLater()).isTrue());
+    }
+
+    @Test
+    void fetchDocumentOverRequestLimitIsTransient() {
+        // DART answers 200 with an XML status, not a ZIP. Reading that as an
+        // empty body used to store a title-only summary forever.
+        stubDocumentStatus("020");
+
+        assertThatThrownBy(() -> client.fetchDocument("20260423000999"))
+                .isInstanceOf(IllegalStateException.class)
+                .isNotInstanceOf(DartDocumentAbsentException.class)
+                .hasMessageContaining("020");
+    }
+
+    private static void stubDocumentStatus(String status) {
+        wireMock.stubFor(get(urlPathEqualTo("/api/document.xml"))
+                .willReturn(aResponse().withStatus(200)
+                        .withBody("<?xml version=\"1.0\"?><result><status>" + status
+                                + "</status><message>m</message></result>")));
+    }
+
+    @Test
     void fetchDocumentRejectsBodyAboveCap() throws Exception {
         // Document cap is 1024 bytes in setUp(); a 4 KB ZIP busts it.
         byte[] oversize = new byte[4096];
@@ -241,7 +269,8 @@ class DartClientTest {
                         .withBody(oversize)));
 
         assertThatThrownBy(() -> client.fetchDocument("20260423000123"))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOfSatisfying(DartDocumentAbsentException.class,
+                        e -> assertThat(e.mayAppearLater()).isFalse())
                 .hasMessageContaining("exceeds cap");
     }
 

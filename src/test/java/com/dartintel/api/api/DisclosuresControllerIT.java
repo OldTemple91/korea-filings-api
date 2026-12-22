@@ -786,6 +786,49 @@ class DisclosuresControllerIT {
                 .andExpect(jsonPath("$.rcptNo").value("20260423000001"));
     }
 
+    /** A lost /settle answer may still have moved funds: never ask for a second payment. */
+    @Test
+    void unknownSettlementOutcomeDeliversAndRecordsInsteadOfAskingAgain() throws Exception {
+        assertUnconfirmedSettlementIsDelivered("sig-unknown", aResponse().withStatus(502));
+    }
+
+    @Test
+    void pendingSettlementDeliversAndRecordsInsteadOfAskingAgain() throws Exception {
+        assertUnconfirmedSettlementIsDelivered("sig-pending", aResponse().withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"success\":false,\"errorReason\":\"settlement_pending\",\"transaction\":\"0xPEND\"}"));
+    }
+
+    private void assertUnconfirmedSettlementIsDelivered(
+            String nonce, com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder settle) throws Exception {
+        stubVerifyAndSettleOk();
+        wireMock.stubFor(post(urlPathEqualTo("/settle")).willReturn(settle));
+        String header = validPaymentPayloadBase64(nonce);
+
+        mockMvc.perform(get("/v1/disclosures/summary?rcptNo=20260423000001").header("PAYMENT-SIGNATURE", header))
+                .andExpect(status().isOk())
+                .andExpect(header().exists("PAYMENT-RESPONSE"))
+                .andExpect(jsonPath("$.summaryEn").isNotEmpty());
+
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo("/settle")));
+        org.assertj.core.api.Assertions.assertThat(paymentLogRepository.count()).isEqualTo(1);
+        // The signature stays locked, so it cannot buy a second response.
+        mockMvc.perform(get("/v1/disclosures/summary?rcptNo=20260423000001").header("PAYMENT-SIGNATURE", header))
+                .andExpect(status().isPaymentRequired());
+    }
+
+    @Test
+    void byTickerWithoutFilingsReturns404AndDoesNotSettle() throws Exception {
+        stubVerifyAndSettleOk();
+        mockMvc.perform(get("/v1/disclosures/by-ticker?ticker=999999&limit=1")
+                        .header("PAYMENT-SIGNATURE", validPaymentPayloadBase64("sig-none",
+                                "http://localhost/v1/disclosures/by-ticker?ticker=999999&limit=1", "5000")))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("no_filings"))
+                .andExpect(header().doesNotExist("PAYMENT-RESPONSE"));
+        wireMock.verify(0, postRequestedFor(urlPathEqualTo("/settle")));
+    }
+
     @Test
     void facilitatorInvalidSignatureReturns402WithReason() throws Exception {
         wireMock.stubFor(post(urlPathEqualTo("/verify"))

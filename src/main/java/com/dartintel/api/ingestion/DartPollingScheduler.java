@@ -13,6 +13,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Optional;
@@ -57,6 +58,13 @@ public class DartPollingScheduler {
     private final DartProperties props;
     private final CompanyService companyService;
 
+    /** Boot counts as a success so a restart gets the full grace period. */
+    private volatile Instant lastSuccessAt = Instant.now();
+
+    public Instant getLastSuccessAt() {
+        return lastSuccessAt;
+    }
+
     @Scheduled(fixedDelayString = "${dart.polling.interval-ms:30000}")
     public void poll() {
         LocalDate cursor = readCursor()
@@ -74,6 +82,7 @@ public class DartPollingScheduler {
         }
 
         if (DART_STATUS_NO_DATA.equals(response.status())) {
+            lastSuccessAt = Instant.now();
             return;
         }
         if (!DART_STATUS_OK.equals(response.status())) {
@@ -81,10 +90,12 @@ public class DartPollingScheduler {
             return;
         }
         if (response.list() == null || response.list().isEmpty()) {
+            lastSuccessAt = Instant.now();
             return;
         }
 
         BatchResult batch = persistBatch(response.list(), cursor);
+        lastSuccessAt = Instant.now();
 
         if (batch.newCount() > 0) {
             log.info("Persisted {} new DART filings (latest rcept_dt {})",

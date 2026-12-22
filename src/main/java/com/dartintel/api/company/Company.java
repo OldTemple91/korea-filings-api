@@ -78,13 +78,12 @@ public class Company {
     /**
      * Apply the latest DART metadata to an existing row. We never
      * change the primary key or the corp_code — those are forever once
-     * a company is listed — but the names and market do drift over
-     * time (rebrandings, market migrations).
+     * a company is listed — but the names do drift over time. The
+     * market is not in this dump; it comes from filings.
      */
-    public void update(String nameKr, String nameEn, String market, LocalDate lastModifiedAt) {
+    public void update(String nameKr, String nameEn, LocalDate lastModifiedAt) {
         this.nameKr = nameKr;
         this.nameEn = nameEn;
-        this.market = market;
         this.lastModifiedAt = lastModifiedAt;
     }
 

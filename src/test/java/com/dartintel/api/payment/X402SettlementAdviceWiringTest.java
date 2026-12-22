@@ -135,6 +135,31 @@ class X402SettlementAdviceWiringTest {
         verify(paymentNotifier).notifySettlement(any(), any(), any(), eqBoolean(true));
     }
 
+    @Test
+    void unconfirmedSettlement_isRecordedAndFlagged() {
+        advice.persistPaymentLog(verified(), new FacilitatorSettleResponse(
+                false, X402SettlementAdvice.SETTLEMENT_PENDING, null, "eip155:8453", "0x254"));
+
+        verify(paymentLogRepository).save(any(PaymentLog.class));
+        verify(reconciliationMonitor).recordReconciliationFailure();
+        verify(paymentNotifier).notifySettlement(any(), any(), any(), eqBoolean(true));
+    }
+
+    @Test
+    void onlyFailuresBeforeTheFacilitatorActsCountAsNotSettled() {
+        assertThat(X402SettlementAdvice.isDefinitelyNotSettled(
+                new RuntimeException(new java.net.ConnectException("refused")))).isTrue();
+        assertThat(X402SettlementAdvice.isDefinitelyNotSettled(status(400))).isTrue();
+        assertThat(X402SettlementAdvice.isDefinitelyNotSettled(status(502))).isFalse();
+        assertThat(X402SettlementAdvice.isDefinitelyNotSettled(
+                new RuntimeException(new java.util.concurrent.TimeoutException()))).isFalse();
+    }
+
+    private static Exception status(int code) {
+        return org.springframework.web.reactive.function.client.WebClientResponseException.create(
+                code, "x", new org.springframework.http.HttpHeaders(), new byte[0], null);
+    }
+
     // ------------------------------------------------------------------
 
     private static VerifiedPayment verified() {

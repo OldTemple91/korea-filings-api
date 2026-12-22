@@ -10,6 +10,10 @@ import org.springframework.web.reactive.function.client.WebClient;
 
 import java.io.ByteArrayInputStream;
 import java.net.URI;
+import java.util.regex.Pattern;
+import java.util.regex.Matcher;
+import java.util.Set;
+import java.nio.charset.StandardCharsets;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -21,6 +25,9 @@ import java.util.zip.ZipInputStream;
 @Component
 @Slf4j
 public class DartClient {
+
+    private static final Pattern DOCUMENT_STATUS_PATTERN = Pattern.compile("<status>(\\d{3})</status>");
+    private static final Set<String> NO_DOCUMENT_STATUSES = Set.of("013", "014");
 
     private static final DateTimeFormatter YYYYMMDD = DateTimeFormatter.BASIC_ISO_DATE;
 
@@ -193,8 +200,8 @@ public class DartClient {
      * <p>Wrapped in a separate Resilience4j instance ({@code dart-document}
      * circuit breaker / retry / rate limiter) so that flaky body
      * fetches do not halt {@code /list.json} polling. A tripped
-     * breaker on document means lazy summarisation falls back to
-     * title-only mode, which is still a usable response.
+     * breaker on document means the paid call answers 503 uncharged
+     * until the endpoint recovers.
      *
      * <p>Body cap: the JDK HTTP client buffers the full response
      * before we parse it. To prevent a runaway response from
@@ -206,8 +213,9 @@ public class DartClient {
      * would need over the typical DART pipe.
      *
      * @return raw ZIP bytes ready for {@link DartDocumentParser}
-     * @throws IllegalStateException on HTTP error, oversize body, or
-     *         transport failure
+     * @throws DartDocumentAbsentException when DART has no document for
+     *         the filing or it is above the size cap
+     * @throws IllegalStateException on any other failure
      */
     @CircuitBreaker(name = "dart-document")
     @Retry(name = "dart-document")
@@ -230,9 +238,9 @@ public class DartClient {
                     request, HttpResponse.BodyHandlers.ofByteArray());
             int status = response.statusCode();
             if (status == 404) {
-                throw new IllegalStateException(
+                throw new DartDocumentAbsentException(
                         "DART /document.xml returned 404 for rcptNo=" + rcptNo
-                        + " (filing not yet available, withdrawn, or DART has it disabled)");
+                        + " (filing not yet available, withdrawn, or DART has it disabled)", true);
             }
             if (status / 100 != 2) {
                 throw new IllegalStateException(
@@ -245,12 +253,13 @@ public class DartClient {
                         "DART /document.xml returned empty body for rcptNo=" + rcptNo);
             }
             if (body.length > documentMaxBodyBytes) {
-                throw new IllegalStateException(
+                throw new DartDocumentAbsentException(
                         "DART /document.xml returned " + body.length
                         + " bytes for rcptNo=" + rcptNo
                         + " — exceeds cap of " + documentMaxBodyBytes
-                        + " (raise dart.api.document.max-body-bytes if a longer report is genuinely needed)");
+                        + " (raise dart.api.document.max-body-bytes if a longer report is genuinely needed)", false);
             }
+            requireZip(rcptNo, body);
             log.debug("fetched DART document rcptNo={} bytes={}", rcptNo, body.length);
             return body;
         } catch (java.io.IOException | InterruptedException e) {
@@ -260,5 +269,23 @@ public class DartClient {
             throw new IllegalStateException(
                     "Failed to fetch DART /document.xml for rcptNo=" + rcptNo, e);
         }
+    }
+
+    /**
+     * DART reports errors as HTTP 200 with an XML status instead of a ZIP:
+     * 013 / 014 mean there is no document, the rest (request limit,
+     * maintenance) are transient.
+     */
+    private static void requireZip(String rcptNo, byte[] body) {
+        if (body.length >= 2 && body[0] == 'P' && body[1] == 'K') {
+            return;
+        }
+        Matcher matcher = DOCUMENT_STATUS_PATTERN.matcher(new String(body, StandardCharsets.UTF_8));
+        String status = matcher.find() ? matcher.group(1) : "unknown";
+        String message = "DART /document.xml returned status " + status + " for rcptNo=" + rcptNo;
+        if (NO_DOCUMENT_STATUSES.contains(status)) {
+            throw new DartDocumentAbsentException(message, true);
+        }
+        throw new IllegalStateException(message);
     }
 }

@@ -156,7 +156,7 @@ Action:
 2. Wait for CDP recovery (typically minutes); the circuit breaker will automatically half-open and recover.
 3. If sustained, post a status update on `koreafilings.com` if the landing page has a status section, or pin a tweet.
 
-The fail-closed design means no data is leaked; agents see 402 + spec-compliant error and can retry once CDP recovers.
+A rejected or unreachable facilitator fails closed: agents see 402 + spec-compliant error and can retry once CDP recovers. A lost answer (timeout, 5xx) or `settlement_pending` is delivered and recorded instead — reconcile those with scenario 12.
 
 ---
 
@@ -291,6 +291,8 @@ Manual refund: send USDC from the merchant wallet directly via Coinbase Wallet /
 
 **What it means**: a settlement landed (the facilitator confirmed and the response body flushed to the client with a `PAYMENT-RESPONSE` header) but the corresponding `payment_log` row was rejected by the database. The exact failure mode that round-9 found buried: column-too-small (SQLState 22001), NOT NULL violation (23502), CHECK violation (23514), FK violation (23503), or a transient DB outage. **Funds moved on-chain — they cannot be undone — but the merchant ledger does not have a record.** SLO target: 0 rows.
 
+**Unconfirmed settlements** also land here (`x402 settlement unconfirmed, delivering anyway`). The row exists but the transfer is not proven. Look up the payer on BaseScan around `settled_at`: if the transfer is there, set `facilitator_tx_id` to its hash; if not, delete the row.
+
 **Triage:**
 
 ```bash
@@ -355,6 +357,18 @@ older gap, widen the lookback for one run:
 
 Recovered filings get a fresh `created_at`, so old ones briefly appear
 in `/v1/disclosures/recent`.
+
+### 13c. Operator alerts
+
+`OPERATOR ALERT [key]` in the app log, sent to the webhook when `X402_NOTIFY_WEBHOOK_URL` is set, at most once per key every 6 hours.
+
+| Key | Meaning | Go to |
+|---|---|---|
+| `ingestion-stalled` | No successful DART poll for 30 minutes | Scenario 13 |
+| `reconciliation-failed` | Some recent days could not be re-read | Scenario 13b |
+| `summary-failed` | A paid call got an uncharged 503. `HTTP 402` = Gemini credits ran out | Scenario 6 |
+
+Alerts come from inside the app, so they cannot report the app itself being down.
 
 ### 14. Missing from Coinbase Bazaar / Agentic.Market
 

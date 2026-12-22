@@ -51,11 +51,6 @@ public class SummaryWriter {
                 .orElse(false);
     }
 
-    @Transactional(readOnly = true)
-    public boolean auditSuccessExists(String rcptNo) {
-        return auditRepository.existsByRcptNoAndSuccessTrue(rcptNo);
-    }
-
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordAuditSuccess(String rcptNo, SummaryEnvelope env, String promptHash) {
         auditRepository.save(LlmAudit.success(
@@ -80,6 +75,7 @@ public class SummaryWriter {
      *  legitimate complex filings while keeping the response body
      *  agent-friendly. */
     private static final int SUMMARY_EN_MAX = 800;
+    private static final int EVENT_TYPE_MAX = 50;
 
     /**
      * Monotonic version of the LLM prompt. Bump when the prompt body
@@ -123,8 +119,8 @@ public class SummaryWriter {
         if (existing != null) {
             existing.overlayLlmSummary(
                     truncate(r.summaryEn(), SUMMARY_EN_MAX),
-                    r.importanceScore(),
-                    r.eventType(),
+                    Math.clamp(r.importanceScore(), 1, 10),
+                    eventType(r),
                     nullSafe(r.sectorTags()),
                     tickerTags,
                     nullSafe(r.actionableFor()),
@@ -140,8 +136,8 @@ public class SummaryWriter {
         summaryRepository.save(new DisclosureSummary(
                 rcptNo,
                 truncate(r.summaryEn(), SUMMARY_EN_MAX),
-                r.importanceScore(),
-                r.eventType(),
+                Math.clamp(r.importanceScore(), 1, 10),
+                eventType(r),
                 nullSafe(r.sectorTags()),
                 tickerTags,
                 nullSafe(r.actionableFor()),
@@ -151,6 +147,14 @@ public class SummaryWriter {
                 env.costUsd(),
                 PROMPT_VERSION
         ));
+    }
+
+    /** Generation is deterministic, so a value the column rejects would fail on every retry. */
+    private static String eventType(SummaryResult r) {
+        if (r.eventType() == null || r.eventType().isBlank()) {
+            return "OTHER";
+        }
+        return truncate(r.eventType(), EVENT_TYPE_MAX);
     }
 
     private static String truncate(String s, int max) {

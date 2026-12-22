@@ -4,6 +4,7 @@ import com.dartintel.api.payment.dto.FacilitatorSettleRequest;
 import com.dartintel.api.payment.dto.FacilitatorSettleResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.MethodParameter;
@@ -16,13 +17,17 @@ import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.http.server.ServletServerHttpRequest;
 import org.springframework.http.server.ServletServerHttpResponse;
 import org.springframework.web.bind.annotation.ControllerAdvice;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.net.ConnectException;
+import java.net.http.HttpConnectTimeoutException;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Settles verified x402 payments and attaches the {@code PAYMENT-RESPONSE}
@@ -43,8 +48,8 @@ import java.util.Map;
  *
  * <h3>Fail-closed on settlement failure</h3>
  *
- * <p>If the facilitator's {@code /settle} call throws or returns a
- * non-success result, the controller's response body is dropped and
+ * <p>If the facilitator rejects {@code /settle} or cannot be reached,
+ * the controller's response body is dropped and
  * the response is rewritten to match the
  * <a href="https://github.com/coinbase/x402/blob/main/specs/transports-v2/http.md">
  * x402 v2 transport spec</a> failure shape:
@@ -74,6 +79,13 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
     static final String PAYMENT_RESPONSE_HEADER = "PAYMENT-RESPONSE";
     /** v1 compat — emitted alongside the v2 header until 0.3.x SDK adoption is observable. */
     static final String LEGACY_X_PAYMENT_RESPONSE_HEADER = "X-PAYMENT-RESPONSE";
+
+    /** CDP: broadcast succeeded, or its result is not known. */
+    static final String SETTLEMENT_PENDING = "settlement_pending";
+    private static final Set<String> UNCONFIRMED_REASONS = Set.of(
+            SETTLEMENT_PENDING,
+            "settle_exact_evm_transaction_confirmation_timed_out",
+            "settle_exact_node_failure");
 
     private final FacilitatorClient facilitatorClient;
     private final PaymentLogRepository paymentLogRepository;
@@ -116,6 +128,11 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
                     verified.payload(),
                     verified.requirement()));
         } catch (Exception e) {
+            if (!isDefinitelyNotSettled(e)) {
+                return deliverUnconfirmed(body, response, verified, new FacilitatorSettleResponse(
+                        false, SETTLEMENT_PENDING, null,
+                        verified.requirement().network(), verified.payer()));
+            }
             // Drop the stack trace from this log line — it can be quite
             // long and risks accidentally leaking the request URL into
             // operational logs that are not separately access-controlled.
@@ -127,6 +144,15 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
                     false, "settle_unavailable", "",
                     verified.requirement().network(), verified.payer());
             return failClosed(response, servletReq, servletResp, synthesised, verified);
+        }
+
+        if (settle == null) {
+            return deliverUnconfirmed(body, response, verified, new FacilitatorSettleResponse(
+                    false, SETTLEMENT_PENDING, null,
+                    verified.requirement().network(), verified.payer()));
+        }
+        if (!settle.success() && UNCONFIRMED_REASONS.contains(String.valueOf(settle.errorReason()))) {
+            return deliverUnconfirmed(body, response, verified, settle);
         }
 
         if (!settle.success()) {
@@ -141,13 +167,7 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
 
         attachSettlementHeader(response, settle);
         persistPaymentLog(verified, settle);
-        // Paid 200 responses are per-payer (different signatures may
-        // produce the same body, but a cache that ignores headers
-        // could serve A's response to B). Mark them never-cacheable
-        // and Vary on the payment header so any cache that still
-        // wants to honour cacheability keys correctly.
-        response.getHeaders().set("Cache-Control", "no-store");
-        response.getHeaders().add("Vary", X402PaywallInterceptor.PAYMENT_SIGNATURE_HEADER);
+        markPerPayer(response);
         var bazaar = settle.extensionResponses().get("bazaar");
         log.info("x402 settled: endpoint={} payer={} amount={} tx={} bazaar={}",
                 verified.endpoint(), verified.payer(),
@@ -155,6 +175,49 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
                 bazaar == null ? "n/a" : bazaar.status());
 
         return body;
+    }
+
+    /**
+     * The transfer may have gone through but was not confirmed. Asking for
+     * a new payment could charge the caller twice, so deliver what they
+     * signed for, keep the signature locked, and record the payment for
+     * manual reconciliation (RUNBOOK scenario 12). The merchant's risk is
+     * the price of one call.
+     */
+    private Object deliverUnconfirmed(Object body, ServerHttpResponse response, VerifiedPayment verified,
+                                      FacilitatorSettleResponse settle) {
+        log.error("x402 settlement unconfirmed, delivering anyway: reason={} tx={} payer={} endpoint={}",
+                X402PaywallInterceptor.sanitiseLogValue(settle.errorReason()),
+                X402PaywallInterceptor.sanitiseLogValue(String.valueOf(settle.transaction())),
+                verified.payer(), verified.endpoint());
+        attachSettlementHeader(response, settle);
+        persistPaymentLog(verified, settle);
+        markPerPayer(response);
+        return body;
+    }
+
+    /** True only when the settle request cannot have reached the chain. */
+    static boolean isDefinitelyNotSettled(Throwable e) {
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            if (cause instanceof CallNotPermittedException || cause instanceof ConnectException
+                    || cause instanceof HttpConnectTimeoutException) {
+                return true;
+            }
+            if (cause instanceof WebClientResponseException response) {
+                return response.getStatusCode().is4xxClientError()
+                        && response.getStatusCode().value() != HttpStatus.REQUEST_TIMEOUT.value();
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Paid 200 responses are per-payer: a cache that ignores headers
+     * could serve A's response to B.
+     */
+    private static void markPerPayer(ServerHttpResponse response) {
+        response.getHeaders().set("Cache-Control", "no-store");
+        response.getHeaders().add("Vary", X402PaywallInterceptor.PAYMENT_SIGNATURE_HEADER);
     }
 
     /**
@@ -166,8 +229,8 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
      * <p>Releases the Redis signature lock immediately. The on-chain
      * EIP-3009 nonce inside the signed authorisation is the source of
      * truth for replay protection — if {@code /settle} failed (for
-     * any reason: facilitator transient outage, insufficient funds,
-     * network mismatch), the on-chain nonce was NOT consumed, so the
+     * a definite reason: insufficient funds, network mismatch,
+     * facilitator unreachable), the on-chain nonce was NOT consumed, so the
      * same signed authorisation is still cryptographically valid.
      * Holding the Redis lock would prevent a client from recovering
      * via the cleanest path (retry with the same signature once the
@@ -225,18 +288,22 @@ public class X402SettlementAdvice implements ResponseBodyAdvice<Object> {
         String rcptNo = X402PaywallInterceptor.extractRcptNo(verified.endpoint());
         BigDecimal amountHuman = new BigDecimal(verified.requirement().amount())
                 .divide(X402PaywallInterceptor.USDC_ATOMIC, 6, RoundingMode.HALF_UP);
+        boolean reconciliationFailure = false;
+        if (!settle.success()) {
+            reconciliationFailure = true;
+            reconciliationMonitor.recordReconciliationFailure();
+        }
         // Defence: the facilitator returned success, but if `transaction`
         // is null the on-chain hash is unrecoverable from this row alone.
         // Log loudly so an operator can reconcile against the CDP
         // facilitator's own ledger before persisting the partial row.
-        if (settle.transaction() == null || settle.transaction().isBlank()) {
+        if (settle.success() && (settle.transaction() == null || settle.transaction().isBlank())) {
             log.error("x402 settle returned success but no transaction hash — "
                     + "manual reconciliation required: payer={} amount={} sigHash={} "
                     + "endpoint={}. Will persist payment_log with null tx.",
                     verified.payer(), amountHuman,
                     shortHash(verified.signatureHash()), verified.endpoint());
         }
-        boolean reconciliationFailure = false;
         try {
             paymentLogRepository.save(new PaymentLog(
                     rcptNo,

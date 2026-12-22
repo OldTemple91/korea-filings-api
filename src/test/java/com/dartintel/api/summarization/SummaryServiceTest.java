@@ -1,9 +1,11 @@
 package com.dartintel.api.summarization;
 
 import com.dartintel.api.ingestion.DartClient;
+import com.dartintel.api.ingestion.DartDocumentAbsentException;
 import com.dartintel.api.ingestion.DartDocumentParser;
 import com.dartintel.api.ingestion.Disclosure;
 import com.dartintel.api.ingestion.DisclosureRepository;
+import com.dartintel.api.observability.OperatorAlerter;
 import com.dartintel.api.summarization.classifier.ComplexityClassifier;
 import com.dartintel.api.summarization.llm.LlmClient;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,6 +55,9 @@ class SummaryServiceTest {
     DartClient dartClient;
     @Mock
     DartDocumentParser documentParser;
+
+    @Mock
+    OperatorAlerter alerter;
 
     @InjectMocks
     SummaryService service;
@@ -116,27 +121,6 @@ class SummaryServiceTest {
     void alreadySummarizedSkipsLlmCallAndPersists() {
         when(disclosureRepository.findById("20260423000001")).thenReturn(Optional.of(sampleDisclosure));
         when(writer.summaryExists("20260423000001")).thenReturn(true);
-
-        service.summarize("20260423000001");
-
-        verifyNoInteractions(llmClient, classifier);
-        verify(writer, never()).recordAuditSuccess(anyString(), any(), anyString());
-        verify(writer, never()).recordSummary(anyString(), any(), any());
-        verify(writer, never()).recordAuditFailure(anyString(), anyString(), anyString(), anyInt(), anyString());
-    }
-
-    @Test
-    void auditSuccessExistsButSummaryRowMissingShortCircuitsBeforeLlmCall() {
-        // Partial-write recovery path: a previous run committed the
-        // audit success row (REQUIRES_NEW) but the disclosure_summary
-        // insert that followed it failed. The retry scheduler later
-        // re-enqueues the rcptNo. Without the audit-success short
-        // circuit, the LLM would be called again — burning Gemini cost
-        // for a row already marked successful. The short-circuit logs
-        // a warn for operator attention and returns without paying.
-        when(disclosureRepository.findById("20260423000001")).thenReturn(Optional.of(sampleDisclosure));
-        when(writer.summaryExists("20260423000001")).thenReturn(false);
-        when(writer.auditSuccessExists("20260423000001")).thenReturn(true);
 
         service.summarize("20260423000001");
 
@@ -233,30 +217,62 @@ class SummaryServiceTest {
     }
 
     @Test
-    void bodyFetchFailureDegradesToTitleOnlyAndStillCallsLlm() {
-        // DART /document.xml returning 404 (filing not yet finalised) is
-        // a frequent normal-state path for fresh filings. The summary
-        // must still be generated — title-only path — so the agent gets
-        // the response they paid for.
-        when(disclosureRepository.findById("20260423000001"))
-                .thenReturn(Optional.of(sampleDisclosure));
-        when(writer.summaryExists("20260423000001")).thenReturn(false);
-        when(classifier.classify(anyString())).thenReturn(Complexity.MEDIUM);
+    void transientBodyFailureStoresNothingAndAlerts() {
+        stubMissingSummary(sampleDisclosure);
+        when(dartClient.fetchDocument("20260423000001")).thenThrow(new IllegalStateException("timeout"));
+
+        service.summarize("20260423000001");
+
+        verifyNoInteractions(llmClient);
+        verify(writer, never()).recordSummary(anyString(), any(), any());
+        verify(alerter).alert(eq("summary-failed"), anyString());
+    }
+
+    @Test
+    void absentBodyOfOldFilingIsSummarisedFromTheTitle() {
+        stubMissingSummary(sampleDisclosure);
         when(dartClient.fetchDocument("20260423000001"))
-                .thenThrow(new IllegalStateException("DART /document.xml returned 404"));
+                .thenThrow(new DartDocumentAbsentException("014", true));
         when(llmClient.summarize(any())).thenReturn(sampleEnvelope);
 
         service.summarize("20260423000001");
 
-        // Parser is never called because fetch threw before reaching it.
-        verifyNoInteractions(documentParser);
-        // LLM still ran, with no body.
-        ArgumentCaptor<DisclosureContext> ctxCaptor =
-                ArgumentCaptor.forClass(DisclosureContext.class);
-        verify(llmClient).summarize(ctxCaptor.capture());
-        assertThat(ctxCaptor.getValue().hasBody()).isFalse();
-        // Audit success was recorded — the agent's payment is honoured.
-        verify(writer).recordAuditSuccess(eq("20260423000001"), any(), anyString());
+        verify(llmClient).summarize(argThat(ctx -> !ctx.hasBody()));
+        verify(writer).recordSummary(eq("20260423000001"), eq(sampleEnvelope), any());
+    }
+
+    @Test
+    void absentBodyOfFreshFilingWaitsForTheDocument() {
+        stubMissingSummary(freshDisclosure());
+        when(dartClient.fetchDocument("20260423000001"))
+                .thenThrow(new DartDocumentAbsentException("014", true));
+
+        service.summarize("20260423000001");
+
+        verifyNoInteractions(llmClient);
+    }
+
+    @Test
+    void oversizeBodyOfFreshFilingIsSummarisedFromTheTitle() {
+        stubMissingSummary(freshDisclosure());
+        when(dartClient.fetchDocument("20260423000001"))
+                .thenThrow(new DartDocumentAbsentException("exceeds cap", false));
+        when(llmClient.summarize(any())).thenReturn(sampleEnvelope);
+
+        service.summarize("20260423000001");
+
+        verify(writer).recordSummary(eq("20260423000001"), eq(sampleEnvelope), any());
+    }
+
+    private void stubMissingSummary(Disclosure disclosure) {
+        when(disclosureRepository.findById("20260423000001")).thenReturn(Optional.of(disclosure));
+        when(writer.summaryExists("20260423000001")).thenReturn(false);
+        when(classifier.classify(anyString())).thenReturn(Complexity.MEDIUM);
+    }
+
+    private static Disclosure freshDisclosure() {
+        return new Disclosure("20260423000001", "00126380", "삼성전자", null, "분기보고서", "삼성전자",
+                LocalDate.now(), null, "005930");
     }
 
     @Test

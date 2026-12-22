@@ -88,8 +88,11 @@ public class FacilitatorClient {
         return entity.getBody().withExtensionResponses(ext);
     }
 
+    /**
+     * Not retried: after a lost answer a second attempt could be refused
+     * as "already used" and make a completed payment look rejected.
+     */
     @CircuitBreaker(name = "facilitator")
-    @Retry(name = "facilitator")
     public FacilitatorSettleResponse settle(FacilitatorSettleRequest request) {
         ResponseEntity<FacilitatorSettleResponse> entity = webClient.post()
                 .uri("/settle")

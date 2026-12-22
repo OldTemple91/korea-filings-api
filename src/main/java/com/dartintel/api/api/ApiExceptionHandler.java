@@ -50,6 +50,16 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
     }
 
+    @ExceptionHandler(NoFilingsException.class)
+    public ResponseEntity<Map<String, Object>> handleNoFilings(NoFilingsException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", "no_filings");
+        body.put("message", ex.getMessage() + ". You were not charged.");
+        body.put("agent_action_hint", "Resolve the ticker with the free /v1/companies?q=<name> endpoint, "
+                + "then check /v1/disclosures/recent?ticker=<ticker> before paying.");
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(body);
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleBodyValidation(
             MethodArgumentNotValidException ex, HttpServletRequest request) {

@@ -149,7 +149,9 @@ com.dartintel.api
 │   ├── RequestAuditFilter.java      — OncePerRequestFilter; structured key=value log line
 │   ├── RequestAudit.java            — entity
 │   ├── RequestAuditRepository.java  — JPA + deleteByTsBefore for nightly prune
-│   └── RequestAuditPersister.java   — async bounded-queue + batch INSERT
+│   ├── RequestAuditPersister.java   — async bounded-queue + batch INSERT
+│   ├── OperatorAlerter.java         — throttled operator alerts to log + Slack/Discord webhook
+│   └── IngestionHealthMonitor.java  — alerts when DART polling stalls for 30 min
 │
 └── config/
     ├── OpenApiConfig.java           — springdoc with x402 security scheme
@@ -338,12 +340,9 @@ backfill cannot race on the same receipt number. A consumer that
 loses the SETNX returns immediately without paying for a redundant
 LLM run; the lock has a 2-minute TTL that exceeds the configured
 Gemini read timeout so a stuck consumer cannot hold the slot
-forever. An audit-success short-circuit (`existsByRcptNoAndSuccessTrue`)
-additionally protects the partial-write recovery case: if a previous
-run committed the audit row but the summary insert failed, the retry
-scheduler re-enqueues the rcptNo, but `summarize` sees the audit
-success and returns without re-paying — operators can heal the
-missing summary row from the audit data offline.
+forever. An earlier successful `llm_audit` row does not block a new
+run: a filing whose summary text is missing is generated again on the
+next paid call.
 
 ## Request Lifecycle — Paid endpoint, per-result price
 
@@ -421,16 +420,17 @@ the freshly-populated cache by the time they re-query.
      HTML/XBRL via jsoup and caps at 20,000 chars. Persist via a
      short `REQUIRES_NEW` transaction so a later LLM failure
      doesn't erase the cached body.
-   - All body-fetch failures (404 = filing not yet finalised, open
-     `dart-document` breaker, parser failure, empty payload)
-     degrade gracefully to title-only summarisation rather than
-     killing the request.
+   - Transient body failures (timeout, open `dart-document` breaker,
+     DART request limit, a filing under 3 days old whose document is
+     not published yet) stop here: nothing is cached and the call is
+     an uncharged 503. Title-only summarisation is used only when
+     there will never be a usable body (image-only archive, above the
+     size cap, still absent after 3 days).
    - Call `GeminiFlashLiteClient.summarize(ctx)` with the body
      when present (truncated to 12,000 chars in the prompt) or
      `null` for title-only.
    - Audit-row commits first (`REQUIRES_NEW`), summary row second
-     — the existing audit-success short-circuit covers the
-     partial-write recovery case unchanged.
+     — so a failed summary insert never erases the record of cost.
 4. Re-query the cache and serve the freshly-written summary. If
    generation failed (audit_failure row written), return 503 so
    `X402SettlementAdvice` does not charge the caller; the agent
@@ -441,8 +441,10 @@ the freshly-populated cache by the time they re-query.
 - Bootstrap (initialDelay 30s, off the main thread): fetches
   the ~6 MB `corpCode.xml` ZIP and upserts ~3,961 companies into
   the `company` table.
-- Daily 09:30 KST refresh: picks up rebrandings, IPOs, market
-  transitions.
+- Daily 09:30 KST refresh: picks up rebrandings and IPOs, then
+  attaches filings a company made before listing to its new ticker.
+- `company.market` comes from `corp_cls` on filings, written by
+  `DartReconciliationScheduler`. NULL means no recent filing.
 
 ## Failure Modes and Handling
 
@@ -451,11 +453,13 @@ the freshly-populated cache by the time they re-query.
   Cache hits keep paid traffic working.
 - **DART `/document.xml` down or filing not finalised** — the
   separate `dart-document` Resilience4j instance (breaker + retry
-  + 30 rpm rate limiter) opens or returns 404, and
-  `SummaryService.ensureBody` swallows the exception and degrades
-  to title-only summarisation. The agent still gets a paid
-  response; only the depth of the summary suffers, and the next
-  paid call retries the body fetch automatically.
+  + 30 rpm rate limiter) opens or DART reports no document. The call
+  is an uncharged 503 and nothing is cached, because a title-only
+  summary would otherwise be served forever.
+- **Settlement outcome unknown** — a lost `/settle` answer or
+  `settlement_pending` may still have moved funds. The response is
+  delivered, the signature stays locked, and the `payment_log` row is
+  flagged for reconciliation. `/settle` is never retried.
 - **Gemini API down or rate-limited** — Resilience4j
   CircuitBreaker + RateLimiter (10 RPM, conservative below the
   free-tier 15 RPM ceiling) on the `gemini` instance gate
@@ -537,7 +541,7 @@ sections above; for orientation:
 - The Gemini prompt branches on body presence: when the body is
   available, the model is instructed to lead with concrete
   numbers (amounts, dilution %, counterparty); otherwise it falls
-  back to title-only summarisation with the previous behaviour.
+  back to title-only summarisation.
   Prompt-side body cap is 12,000 chars (parser cap is 20,000)
   because Flash-Lite cost scales linearly with input tokens and
   the marginal quality benefit past 12K is small for analyst-style

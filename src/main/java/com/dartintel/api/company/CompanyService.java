@@ -70,35 +70,19 @@ public class CompanyService {
                 rows.stream().filter(r -> r.ticker != null).count());
 
         int upserted = upserter.upsert(rows);
+        int linked = upserter.linkPreListingFilings();
+        if (linked > 0) {
+            log.info("Linked {} pre-listing filings to a ticker", linked);
+        }
         long ms = (System.nanoTime() - started) / 1_000_000L;
         log.info("Company sync complete: {} listed companies upserted in {} ms", upserted, ms);
         return upserted;
     }
 
-    /**
-     * Best-effort market classification from the ticker prefix. The
-     * KRX no longer publishes a clean ticker-prefix → market mapping,
-     * but the rough convention is:
-     *   KOSPI   ticks under 200000 (and a handful of legacy 9xxxxx)
-     *   KOSDAQ  most 0xxxxx + 1xxxxx + 2xxxxx (post-2020 listings)
-     *   KONEX   3-digit-suffix special blocks
-     * For the agent UX it's enough to surface a "this is KOSPI vs
-     * KOSDAQ" hint; the strict market identifier comes from upstream
-     * if a caller really needs it.
-     */
-    static String guessMarket(String ticker) {
-        if (ticker == null) return null;
-        // Heuristic: KOSPI stocks below ticker 200000 are reliably KOSPI;
-        // anything above is more likely KOSDAQ. Edge cases exist but the
-        // field is advisory not authoritative.
-        try {
-            int n = Integer.parseInt(ticker);
-            if (n < 200000) return "KOSPI";
-            if (n < 600000) return "KOSDAQ";
-            return "OTHER";
-        } catch (NumberFormatException e) {
-            return null;
-        }
+    /** Records each company's market as DART reports it on its filings. */
+    @Transactional
+    public void updateMarkets(Map<String, String> corpCodeToMarket) {
+        corpCodeToMarket.forEach(repository::updateMarket);
     }
 
     public List<Company> search(String query, int limit) {

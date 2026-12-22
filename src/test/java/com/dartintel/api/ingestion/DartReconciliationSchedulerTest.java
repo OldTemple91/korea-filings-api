@@ -1,6 +1,8 @@
 package com.dartintel.api.ingestion;
 
+import com.dartintel.api.company.CompanyService;
 import com.dartintel.api.ingestion.DartPollingScheduler.BatchResult;
+import com.dartintel.api.observability.OperatorAlerter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -9,11 +11,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -30,11 +34,17 @@ class DartReconciliationSchedulerTest {
     @Mock
     DartPollingScheduler pollingScheduler;
 
+    @Mock
+    CompanyService companyService;
+
+    @Mock
+    OperatorAlerter alerter;
+
     DartReconciliationScheduler scheduler;
 
     @BeforeEach
     void setUp() {
-        scheduler = new DartReconciliationScheduler(dartClient, pollingScheduler, 2);
+        scheduler = new DartReconciliationScheduler(dartClient, pollingScheduler, companyService, alerter, 2);
     }
 
     @Test
@@ -52,6 +62,8 @@ class DartReconciliationSchedulerTest {
         verify(pollingScheduler).persistBatch(first.list(), TODAY);
         verify(pollingScheduler).persistBatch(second.list(), TODAY);
         verify(pollingScheduler).persistBatch(older.list(), YESTERDAY);
+        verify(companyService, times(3)).updateMarkets(Map.of("00164742", "KOSPI"));
+        verify(alerter, never()).alert(any(), any());
         verifyNoMoreInteractions(dartClient);
     }
 
@@ -65,6 +77,7 @@ class DartReconciliationSchedulerTest {
         scheduler.reconcile(TODAY);
 
         verify(pollingScheduler).persistBatch(older.list(), YESTERDAY);
+        verify(alerter).alert(eq("reconciliation-failed"), any());
     }
 
     @Test

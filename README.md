@@ -36,18 +36,18 @@ for that ticker in one paid x402 call. The summary is built from the
 filing body itself (not just the title), so quantitative events come
 back with the actual amounts, dilution percentages, counterparty
 names, and effective dates extracted from the Korean source. Two
-examples — a light governance event and a quantitative capital-raise:
+real responses — a delisting decision and a dividend:
 
 ```json
 {
-  "rcptNo": "20260424900874",
-  "summaryEn": "Global SM's stock trading was suspended at 09:00 KST on April 24, 2026, pending an updated electronic registration tied to a planned 1-for-2 stock consolidation. The suspension follows a board resolution dated April 21; trading resumes April 26 once the registration completes. Existing shareholders' record positions are unaffected.",
-  "importanceScore": 8,
-  "eventType": "TRADING_SUSPENSION",
-  "sectorTags": ["Capital Goods"],
-  "tickerTags": ["095440"],
-  "actionableFor": ["traders"],
-  "generatedAt": "2026-04-24T08:47:51Z"
+  "rcptNo": "20260715800872",
+  "summaryEn": "Charm Engineering Co., Ltd. will be delisted from the KOSPI following a Korea Exchange listing committee decision on July 15, 2026. The company had appealed a prior delisting decision made on June 1, 2026, which was triggered by a \"Audit Report Submission\" disclosure on March 18, 2026. The committee found the company still meets delisting criteria.",
+  "importanceScore": 10,
+  "eventType": "DELISTING",
+  "sectorTags": [],
+  "tickerTags": ["009310"],
+  "actionableFor": ["traders", "long_term_investors"],
+  "generatedAt": "2026-07-15T09:10:40.212914Z"
 }
 ```
 
@@ -267,11 +267,14 @@ Three logical subsystems share one Spring Boot application:
    alias for 0.2.x clients), verify the signature with the facilitator,
    check Redis for replay, settle on a 200 response, and attach
    `PAYMENT-RESPONSE` carrying the on-chain tx hash via a
-   `ResponseBodyAdvice`. If `/settle` throws or rejects, the body is
+   `ResponseBodyAdvice`. If `/settle` rejects or is unreachable, the body is
    rewritten to the x402 v2 settle-failure shape (HTTP 402 with the
    failure SettlementResponse base64-encoded into `PAYMENT-RESPONSE`
    and an empty body) so a facilitator outage cannot leak
-   paid data unpaid. The interceptor short-circuits for handler methods
+   paid data unpaid. If the outcome is unknown (timeout, or
+   `settlement_pending`), the data is delivered and the payment is
+   recorded for reconciliation, so a caller is never asked to pay twice.
+   A ticker with no filings is an uncharged 404. The interceptor short-circuits for handler methods
    without `@X402Paywall`, so `/v1/pricing`, `/.well-known/x402`, and
    the OpenAPI document stay unauthenticated.
 

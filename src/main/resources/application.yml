@@ -228,6 +228,8 @@ resilience4j:
         wait-duration-in-open-state: 30s
         permitted-number-of-calls-in-half-open-state: 3
         automatic-transition-from-open-to-half-open-enabled: true
+        ignore-exceptions:
+          - com.dartintel.api.ingestion.DartDocumentAbsentException
   retry:
     instances:
       dart:
@@ -239,9 +241,9 @@ resilience4j:
       dart-document:
         max-attempts: 2
         wait-duration: 1s
-        # 4xx is permanent (filing not found / cancelled / DART
-        # disabled this rcpt_no). No point retrying.
+        # DART answered that there is no document. No point retrying.
         ignore-exceptions:
+          - com.dartintel.api.ingestion.DartDocumentAbsentException
           - io.github.resilience4j.circuitbreaker.CallNotPermittedException
       gemini:
         max-attempts: 2

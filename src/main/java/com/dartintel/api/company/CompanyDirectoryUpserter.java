@@ -40,13 +40,25 @@ class CompanyDirectoryUpserter {
             if (company == null) {
                 repository.save(new Company(
                         r.ticker(), r.corpCode(), r.nameKr(), r.nameEn(),
-                        CompanyService.guessMarket(r.ticker()), r.modifyDate()));
+                        null, r.modifyDate()));
             } else {
-                company.update(r.nameKr(), r.nameEn(),
-                        CompanyService.guessMarket(r.ticker()), r.modifyDate());
+                company.update(r.nameKr(), r.nameEn(), r.modifyDate());
             }
             upserted++;
         }
         return upserted;
+    }
+
+    /**
+     * Companies file before they list, when no ticker exists yet. Once
+     * the directory has the company, attach those filings to it.
+     */
+    @Transactional
+    public int linkPreListingFilings() {
+        int linked = repository.linkFilingsWithoutTicker();
+        if (linked > 0) {
+            repository.fillMissingTickerTags();
+        }
+        return linked;
     }
 }

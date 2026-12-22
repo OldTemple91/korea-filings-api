@@ -1,9 +1,11 @@
 package com.dartintel.api.summarization;
 
 import com.dartintel.api.ingestion.DartClient;
+import com.dartintel.api.ingestion.DartDocumentAbsentException;
 import com.dartintel.api.ingestion.DartDocumentParser;
 import com.dartintel.api.ingestion.Disclosure;
 import com.dartintel.api.ingestion.DisclosureRepository;
+import com.dartintel.api.observability.OperatorAlerter;
 import com.dartintel.api.summarization.classifier.ComplexityClassifier;
 import com.dartintel.api.summarization.llm.LlmClient;
 import lombok.RequiredArgsConstructor;
@@ -11,11 +13,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Optional;
 
 /**
@@ -38,14 +43,10 @@ import java.util.Optional;
  * useful work it protects. Subsequent consumers see the lock, log
  * skip, and exit cleanly without paying for a redundant LLM run.
  *
- * <p>The audit-success short-circuit additionally protects against
- * the partial-write recovery case: if a previous run committed the
- * audit row but the summary insert failed (a constraint violation or
- * Postgres outage between the two REQUIRES_NEW transactions), the
- * retry scheduler would re-enqueue the rcpt_no. Without the
- * short-circuit, the LLM would be called again. With it, the second
- * attempt sees the audit success and returns — letting an operator
- * heal the missing summary row from the audit data offline.
+ * <p>A successful audit row without a summary row does not block a
+ * retry: the text may have been cleared on purpose, or its insert may
+ * have failed. A repeat costs a fraction of a cent, while skipping would
+ * leave the filing unsellable.
  */
 @Service
 @RequiredArgsConstructor
@@ -56,6 +57,9 @@ public class SummaryService {
     static final String LOCK_PREFIX = "summary_inflight:";
     /** Lock TTL — must exceed the configured Gemini read timeout. */
     static final Duration LOCK_TTL = Duration.ofMinutes(2);
+    /** A new filing is listed before its document can be downloaded. */
+    static final int DAYS_UNTIL_BODY_IS_FINAL = 3;
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
     private final DisclosureRepository disclosureRepository;
     private final SummaryWriter writer;
@@ -64,6 +68,7 @@ public class SummaryService {
     private final StringRedisTemplate redisTemplate;
     private final DartClient dartClient;
     private final DartDocumentParser documentParser;
+    private final OperatorAlerter alerter;
 
     public void summarize(String rcptNo) {
         Optional<Disclosure> opt = disclosureRepository.findById(rcptNo);
@@ -73,13 +78,6 @@ public class SummaryService {
         }
         if (writer.summaryExists(rcptNo)) {
             log.debug("summarize: skip {} (already summarized)", rcptNo);
-            return;
-        }
-        // Audit-success short-circuit — see class javadoc for the
-        // partial-write recovery rationale.
-        if (writer.auditSuccessExists(rcptNo)) {
-            log.warn("summarize: skip {} — audit success exists but summary row missing; "
-                    + "manual heal required (check llm_audit for stored cost / model)", rcptNo);
             return;
         }
         // Single-flight lock — only one consumer per rcpt_no may invoke
@@ -106,7 +104,16 @@ public class SummaryService {
         // a Hikari connection. The body is persisted via a separate
         // small REQUIRES_NEW transaction in saveBodyIfMissing(...) so
         // a later LLM failure doesn't erase the body cache row.
-        String body = ensureBody(d);
+        String body;
+        try {
+            body = ensureBody(d);
+        } catch (RuntimeException e) {
+            // Summaries are cached forever, so a title-only one must not be
+            // stored because of a passing outage. No summary means 503.
+            log.warn("summarize: rcpt_no={} body not available yet, not summarising: {}", rcptNo, e.getMessage());
+            alerter.alert("summary-failed", "Filing body unavailable for " + rcptNo + ", caller got an uncharged 503.");
+            return;
+        }
 
         DisclosureContext ctx = new DisclosureContext(
                 d.getRcptNo(),
@@ -138,53 +145,51 @@ public class SummaryService {
             String errMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
             writer.recordAuditFailure(rcptNo, llmClient.modelId(), promptHash, elapsedMs, errMsg);
             log.error("summarize: rcpt_no={} failed in {}ms: {}", rcptNo, elapsedMs, errMsg);
+            alerter.alert("summary-failed", "Summary generation failed for " + rcptNo + " (" + describe(e)
+                    + "), caller got an uncharged 503. 402 means the Gemini credits ran out.");
         }
     }
 
     /**
-     * Return the body text for the given disclosure, fetching from
-     * DART {@code /document.xml} on first call and caching to
-     * {@code disclosure.body}. Returns {@code null} when the fetch
-     * fails — the LLM then falls back to title-only summarisation
-     * with the existing prompt branch.
+     * Returns the filing body, fetching it from DART and caching it in
+     * {@code disclosure.body} on first use.
      *
-     * <p>Failure modes that are tolerated and surface as a null body:
-     * <ul>
-     *   <li>404 — filing not yet finalised by DART (very fresh
-     *       filings show up in /list.json before /document.xml is
-     *       ready).</li>
-     *   <li>Open dart-document circuit breaker — body endpoint is
-     *       in burst-failure mode.</li>
-     *   <li>Body exceeds the configured byte cap.</li>
-     *   <li>Parser failure — corrupt ZIP, unrecognised charset.</li>
-     * </ul>
-     *
-     * <p>None of these should kill the summary. The agent paid for a
-     * summary; a degraded title-only one is still a usable answer.
+     * <p>Returns {@code null} only when there will never be a usable body
+     * (image-only archive, above the size cap, or still missing days after
+     * filing); the summary is then written from the title. Failures that
+     * may pass are thrown.
      */
     String ensureBody(Disclosure d) {
         if (d.getBody() != null && !d.getBody().isBlank()) {
             return d.getBody();
         }
+        byte[] zipBytes;
         try {
-            byte[] zipBytes = dartClient.fetchDocument(d.getRcptNo());
-            String parsed = documentParser.parse(zipBytes);
-            if (parsed == null || parsed.isBlank()) {
-                log.debug("ensureBody: rcpt_no={} parsed body is empty, skipping persist",
-                        d.getRcptNo());
-                return null;
+            zipBytes = dartClient.fetchDocument(d.getRcptNo());
+        } catch (DartDocumentAbsentException e) {
+            boolean recent = d.getRceptDt().isAfter(LocalDate.now(KST).minusDays(DAYS_UNTIL_BODY_IS_FINAL));
+            if (e.mayAppearLater() && recent) {
+                throw e;
             }
-            saveBodyIfMissing(d.getRcptNo(), parsed);
-            return parsed;
-        } catch (Exception e) {
-            // All body-fetch failures degrade gracefully to title-only
-            // summarisation — no rethrow. Log at INFO not WARN because
-            // the dominant case (DART hasn't published the body yet)
-            // is normal.
-            log.info("ensureBody: rcpt_no={} body fetch failed, falling back to title-only: {}",
+            log.info("ensureBody: rcpt_no={} has no usable body, using the title only: {}",
                     d.getRcptNo(), e.getMessage());
             return null;
         }
+        String parsed = documentParser.parse(zipBytes);
+        if (parsed == null || parsed.isBlank()) {
+            log.info("ensureBody: rcpt_no={} document has no text, using the title only", d.getRcptNo());
+            return null;
+        }
+        saveBodyIfMissing(d.getRcptNo(), parsed);
+        return parsed;
+    }
+
+    /** Status or type only: exception messages can carry the request URL. */
+    private static String describe(Exception e) {
+        if (e instanceof WebClientResponseException response) {
+            return "HTTP " + response.getStatusCode().value();
+        }
+        return e.getClass().getSimpleName();
     }
 
     /**

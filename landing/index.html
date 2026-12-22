@@ -250,26 +250,27 @@ Agent → <span class="label">GET /v1/disclosures/by-ticker?ticker=005930&limit=
 <p>That is enough to monitor a company, rank what just happened, and decide what deserves a closer look — without paying anything.</p>
 
 <h2>What you pay for</h2>
-<p>The summary: what the filing actually <em>says</em>, paraphrased in English from the filing body rather than the title, so quantitative events (rights offerings, supply contracts, debt issuance) come back with the actual amounts, dilution percentages, counterparty names, and effective dates extracted from the Korean source. Two examples below: a light governance event and a quantitative capital-raise event.</p>
+<p>The summary: what the filing actually <em>says</em>, paraphrased in English from the filing body rather than the title, so quantitative events (rights offerings, supply contracts, debt issuance) come back with the actual amounts, dilution percentages, counterparty names, and effective dates extracted from the Korean source. Two real responses below: a delisting decision and a dividend.</p>
 <pre><code>{
-  "rcptNo": "20260424900874",
-  "corpName": "글로벌에스엠",
-  "corpNameEn": "Global SM Tech Co.,Ltd.",
-  "reportNm": "주권매매거래정지 (주식병합)",
-  "reportNmEn": "Trading Suspension",
-  "summaryEn": "Global SM's stock trading was suspended at
-                09:00 KST on April 24, 2026, pending an updated
-                electronic registration tied to a planned 1-for-2
-                stock consolidation. The suspension follows a board
-                resolution dated April 21; trading resumes April 26
-                once the registration completes. Existing
-                shareholders' record positions are unaffected.",
-  "importanceScore": 8,
-  "eventType": "TRADING_SUSPENSION",
-  "sectorTags": ["Capital Goods"],
-  "tickerTags": ["095440"],
-  "actionableFor": ["traders"],
-  "generatedAt": "2026-04-24T08:47:51Z"
+  "rcptNo": "20260715800872",
+  "corpName": "참엔지니어링",
+  "corpNameEn": "Charm Engineering Co.,Ltd.",
+  "reportNm": "기타시장안내 (상장공시위원회 개최 결과 및 상장폐지 결정)",
+  "reportNmEn": "Delisting",
+  "summaryEn": "Charm Engineering Co., Ltd. will be delisted from
+                the KOSPI following a Korea Exchange listing
+                committee decision on July 15, 2026. The company
+                had appealed a prior delisting decision made on
+                June 1, 2026, which was triggered by a \"Audit
+                Report Submission\" disclosure on March 18, 2026.
+                The committee found the company still meets
+                delisting criteria.",
+  "importanceScore": 10,
+  "eventType": "DELISTING",
+  "sectorTags": [],
+  "tickerTags": ["009310"],
+  "actionableFor": ["traders", "long_term_investors"],
+  "generatedAt": "2026-07-15T09:10:40.212914Z"
 }</code></pre>
 <p style="font-size:0.9em;color:var(--meta);margin-top:1.2em;">A quantitative event &mdash; <a href="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260430800106" rel="noopener">Samsung Electronics dividend decision</a>, returned verbatim from a live Base&nbsp;mainnet paid call (settled <a href="https://basescan.org/tx/0x5a0403ae18db0394cb6121e6ca26aac75f44f0bb8a5d0db5dab61e84d9995a20" rel="noopener">on-chain</a>):</p>
 <pre><code>{

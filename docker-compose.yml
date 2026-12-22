@@ -112,6 +112,8 @@ services:
       X402_CDP_PRIVATE_KEY: ${X402_CDP_PRIVATE_KEY:-}
       X402_TOKEN_NAME: ${X402_TOKEN_NAME:-USDC}
       X402_TOKEN_VERSION: ${X402_TOKEN_VERSION:-2}
+      # Slack or Discord webhook for payments and operator alerts.
+      X402_NOTIFY_WEBHOOK_URL: ${X402_NOTIFY_WEBHOOK_URL:-}
       SUMMARY_BACKFILL_ENABLED: ${SUMMARY_BACKFILL_ENABLED:-false}
       # Round-18d: the enumerated env list silently dropped the rest of
       # the backfill knobs — the runner booted with defaults (7/500) and
